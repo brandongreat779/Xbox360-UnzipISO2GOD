@@ -19,8 +19,11 @@ Download and place the following CLI tools on your PC (links are also available 
 2. [iso2god-rs](https://github.com/iliazeus/iso2god-rs/releases) (`iso2god-rs.exe`, CLI version) — Converting Play Disc ISOs to GOD format
 3. [extract-xiso](https://github.com/XboxDev/extract-xiso/releases) (`extract-xiso.exe`) — Required only if queuing games in Install Disc mode
 
-### Running the Executable
+## Running the Executable
 1. Download the powershell script and run it or just run the provided Xbox360UnzipISO2GOD.exe.
 2. Launch the app and configure your Archive Folder, Temp Folder, and tool paths under Folders & Tools.
 3. Enter your Xbox 360's IP address, FTP credentials, and Remote Path (default: `/Hdd1/Content/0000000000000000`), then click Test FTP to verify the connection.
 4. Check the games you want to process, verify each row's Mode (`Play (GOD)` vs. `Install Disc`), and click Start Queue.
+
+
+## NOTE: This code was AI assisted in it's creation, but all processing uses existing tools such as 7zip, iso2god-rs, and extract-xiso. This is really just a convenient GUI to help save time and drive space if all your Xbox 360 backups are already compressed.
