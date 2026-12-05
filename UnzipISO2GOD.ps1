@@ -4,7 +4,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $ScriptDir     = if ($PSScriptRoot) { $PSScriptRoot } else { [AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\') }
 $ConfigFile    = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Config.json"
 $CompletedFile = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Completed.txt"
-$AppVersion    = "0.06"
+$AppVersion    = "0.07"
 
 $Defaults = @{
     ZipFolder = "D:\Xbox360_Zips"; TempWorkDir = "D:\Xbox360_Temp"
@@ -19,6 +19,68 @@ if (Test-Path -LiteralPath $ConfigFile) {
         $loaded = Get-Content -LiteralPath $ConfigFile -Raw | ConvertFrom-Json
         foreach ($k in @($Defaults.Keys)) { if ($null -ne $loaded.$k) { $Defaults[$k] = $loaded.$k } }
     } catch { }
+}
+
+# ================= TEMP DETECTION HELPERS =================
+function Test-GameOutputReady($TempWorkDir, $BaseName, $Mode) {
+    if ([string]::IsNullOrWhiteSpace($TempWorkDir)) { return $false }
+    $dir = Join-Path (Join-Path $TempWorkDir "output") $BaseName
+    if (-not (Test-Path -LiteralPath $dir)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $dir "_working.tmp")) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $dir "_out.ok")) { return $true }
+
+    if ($Mode -eq "Install Disc") {
+        $cDir = Get-ChildItem -LiteralPath $dir -Directory -Recurse -ErrorAction SilentlyContinue |
+                Where-Object Name -eq "0000000000000000" | Select-Object -First 1
+        if (-not $cDir) { return $false }
+        return [bool](Get-ChildItem -LiteralPath $cDir.FullName -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+    }
+
+    $tid = Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
+           Where-Object { $_.Name -match '^[0-9A-Fa-f]{8}$' } | Select-Object -First 1
+    if (-not $tid) { return $false }
+    return [bool](Get-ChildItem -LiteralPath $tid.FullName -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+
+function Get-ReadyIsoFiles($TempWorkDir, $BaseName) {
+    if ([string]::IsNullOrWhiteSpace($TempWorkDir)) { return @() }
+    $isoRoot = Join-Path $TempWorkDir "iso"
+    $dir     = Join-Path $isoRoot $BaseName
+
+    if (Test-Path -LiteralPath $dir) {
+        if (Test-Path -LiteralPath (Join-Path $dir "_working.tmp")) { return @() }
+        $isos = @(Get-ChildItem -LiteralPath $dir -Filter "*.iso" -File -Recurse -ErrorAction SilentlyContinue | Where-Object Length -gt 0)
+        if ($isos.Count -gt 0) { return $isos }
+    }
+
+    $single = Join-Path $isoRoot "$BaseName.iso"
+    if (Test-Path -LiteralPath $single) {
+        $f = Get-Item -LiteralPath $single
+        if ($f.Length -gt 0) { return @($f) }
+    }
+    return @()
+}
+
+function Get-InitialRowStatus($ZipItem, $Mode, $IsDone, $TempWorkDir) {
+    if ($IsDone) { return "Already Uploaded" }
+    if (Test-GameOutputReady $TempWorkDir $ZipItem.BaseName $Mode) {
+        return $(if ($Mode -eq "Install Disc") { "XISO Ready (Skip Prep)" } else { "GOD Ready (Skip Prep)" })
+    }
+    if ($ZipItem.Extension -ne ".iso" -and (Get-ReadyIsoFiles $TempWorkDir $ZipItem.BaseName).Count -gt 0) {
+        return "ISO Ready (Skip Unzip)"
+    }
+    return "Pending"
+}
+
+function Test-HasTempFiles($TempWorkDir) {
+    if ([string]::IsNullOrWhiteSpace($TempWorkDir)) { return $false }
+    foreach ($sub in @("iso", "output")) {
+        $p = Join-Path $TempWorkDir $sub
+        if (Test-Path -LiteralPath $p) {
+            if (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Select-Object -First 1) { return $true }
+        }
+    }
+    return $false
 }
 
 # ================= GUI HELPERS =================
@@ -80,7 +142,7 @@ $btnInfo  = Add-Button $form "Info" 702 2 60 22
 $btnInfo.BringToFront()
 
 $txtZipFolder,   $btnZipBrowse  = Add-PathRow $grpPaths "Archive Folder:"          $Defaults.ZipFolder      21  $true  $true
-$txtTempDir,     $btnTempBrowse = Add-PathRow $grpPaths "Temp Folder:"             $Defaults.TempWorkDir    49  $true  $false
+$txtTempDir,     $btnTempBrowse = Add-PathRow $grpPaths "Temp Folder:"             $Defaults.TempWorkDir    49  $true  $true
 $txtIso2God,     $btnIsoBrowse  = Add-PathRow $grpPaths "iso2god rs.exe location:" $Defaults.Iso2GodExe     77  $false $false
 $txtExtractXiso, $btnXisoBrowse = Add-PathRow $grpPaths "extract-xiso.exe:"        $Defaults.ExtractXisoExe 105 $false $false
 $txt7z,          $btn7zBrowse   = Add-PathRow $grpPaths "7z.exe:"                  $Defaults.SevenZipExe    133 $false $false
@@ -197,7 +259,8 @@ function Format-Elapsed($sw) {
 
 function Load-Queue {
     $lvQueue.Items.Clear()
-    $folder = $txtZipFolder.Text.Trim()
+    $folder  = $txtZipFolder.Text.Trim()
+    $tempDir = $txtTempDir.Text.Trim()
     if (-not (Test-Path -LiteralPath $folder)) { $lblStatus.Text = "Archive folder not found."; return }
 
     $completed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -212,18 +275,23 @@ function Load-Queue {
         return $true
     } | Sort-Object Name)
 
-    $pending = 0
+    $pending = 0; $cached = 0
     for ($i = 0; $i -lt $zips.Count; $i++) {
-        $done = $completed.Contains($zips[$i].Name)
-        $mode = if ($zips[$i].Name -match '(?i)install') { "Install Disc" } else { "Play (GOD)" }
-        $item = [Windows.Forms.ListViewItem]::new(($i + 1).ToString())
-        $item.SubItems.AddRange(@($zips[$i].Name, $mode, $(if ($done) { "Already Uploaded" } else { "Pending" })))
+        $done   = $completed.Contains($zips[$i].Name)
+        $mode   = if ($zips[$i].Name -match '(?i)install') { "Install Disc" } else { "Play (GOD)" }
+        $status = Get-InitialRowStatus $zips[$i] $mode $done $tempDir
+        $item   = [Windows.Forms.ListViewItem]::new(($i + 1).ToString())
+        $item.SubItems.AddRange(@($zips[$i].Name, $mode, $status))
         $item.Checked = -not $done
         $item.Tag     = $zips[$i].FullName
-        if (-not $done) { $pending++ }
+        if (-not $done) {
+            $pending++
+            if ($status -like "*Ready*") { $cached++ }
+        }
         $lvQueue.Items.Add($item) | Out-Null
     }
-    $lblStatus.Text = "Loaded $($zips.Count) game(s) ($pending pending, $($zips.Count - $pending) already uploaded)."
+    $cacheNote = if ($cached -gt 0) { ", $cached cached in temp" } else { "" }
+    $lblStatus.Text = "Loaded $($zips.Count) game(s) ($pending pending$cacheNote, $($zips.Count - $pending) already uploaded)."
 }
 
 function Move-QueueItem($delta) {
@@ -299,8 +367,14 @@ $btnToggleMode.Add_Click({
         [Windows.Forms.MessageBox]::Show("Select one or more rows first to toggle between Play (GOD) and Install Disc.", "Select a Row", "OK", "Information") | Out-Null
         return
     }
+    $tempDir = $txtTempDir.Text.Trim()
     foreach ($i in $lvQueue.SelectedItems) {
-        $i.SubItems[2].Text = if ($i.SubItems[2].Text -eq "Play (GOD)") { "Install Disc" } else { "Play (GOD)" }
+        $newMode = if ($i.SubItems[2].Text -eq "Play (GOD)") { "Install Disc" } else { "Play (GOD)" }
+        $i.SubItems[2].Text = $newMode
+        if ($i.SubItems[3].Text -ne "Already Uploaded") {
+            $zipItem = Get-Item -LiteralPath ([string]$i.Tag) -ErrorAction SilentlyContinue
+            if ($zipItem) { $i.SubItems[3].Text = Get-InitialRowStatus $zipItem $newMode $false $tempDir }
+        }
     }
 })
 
@@ -389,7 +463,7 @@ $btnPause.Add_Click({
 # ================= BACKGROUND WORKER (MODULAR LOOKAHEAD PIPELINE) =================
 $script:Sync = [hashtable]::Synchronized(@{
     Running = $false; Paused = $false; CancelRequested = $false; Finished = $false
-    Uploading = $false; PrepActive = $false
+    Uploading = $false; PrepActive = $false; KeepTempOnExit = $false
     OverallSW = [Diagnostics.Stopwatch]::new()
     PrepSW    = [Diagnostics.Stopwatch]::new()
     FtpSW     = [Diagnostics.Stopwatch]::new()
@@ -506,11 +580,42 @@ $workerScript = {
 
     # Producer script: dynamically pulls from PendingJobs up to (1 + Lookahead) games in the pipeline
     $prepScript = {
-        param($Cfg, $Total, $TempIsoDir, $TempOutDir, $PrepQueue, $Sem, $Sync)
+        param($Cfg, $Total, $TempIsoRoot, $TempOutRoot, $PrepQueue, $Sem, $Sync)
 
         function Log($m) { $Sync.Logs.Enqueue($m) }
         function Set-Row($path, $st) { $Sync.QueueUpdates.Enqueue(@{ Path = $path; Status = $st; Uncheck = $false }) }
         function Clear-Dir($p) { if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue } }
+
+        function Test-GameOutputReady($OutDir, $Mode) {
+            if (-not (Test-Path -LiteralPath $OutDir)) { return $false }
+            if (Test-Path -LiteralPath (Join-Path $OutDir "_working.tmp")) { return $false }
+            if (Test-Path -LiteralPath (Join-Path $OutDir "_out.ok")) { return $true }
+            if ($Mode -eq "Install Disc") {
+                $cDir = Get-ChildItem -LiteralPath $OutDir -Directory -Recurse -ErrorAction SilentlyContinue |
+                        Where-Object Name -eq "0000000000000000" | Select-Object -First 1
+                if (-not $cDir) { return $false }
+                return [bool](Get-ChildItem -LiteralPath $cDir.FullName -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+            }
+            $tid = Get-ChildItem -LiteralPath $OutDir -Directory -ErrorAction SilentlyContinue |
+                   Where-Object { $_.Name -match '^[0-9A-Fa-f]{8}$' } | Select-Object -First 1
+            if (-not $tid) { return $false }
+            return [bool](Get-ChildItem -LiteralPath $tid.FullName -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+        }
+
+        function Get-ReadyIsoFiles($IsoRoot, $BaseName) {
+            $dir = Join-Path $IsoRoot $BaseName
+            if (Test-Path -LiteralPath $dir) {
+                if (Test-Path -LiteralPath (Join-Path $dir "_working.tmp")) { return @() }
+                $isos = @(Get-ChildItem -LiteralPath $dir -Filter "*.iso" -File -Recurse -ErrorAction SilentlyContinue | Where-Object Length -gt 0)
+                if ($isos.Count -gt 0) { return $isos }
+            }
+            $single = Join-Path $IsoRoot "$BaseName.iso"
+            if (Test-Path -LiteralPath $single) {
+                $f = Get-Item -LiteralPath $single
+                if ($f.Length -gt 0) { return @($f) }
+            }
+            return @()
+        }
 
         function Run-External($Exe, $ArgsStr, $RowPath, $RowPrefix, $StatusPrefix, $Marquee = $false) {
             $psi = [Diagnostics.ProcessStartInfo]@{
@@ -555,7 +660,9 @@ $workerScript = {
                 }
                 $proc.WaitForExit()
                 $err = $errTask.Result.Trim(); $out = $outBuf.ToString().Trim()
-                if ($err) { Log "  [STDERR] $err" } elseif ($proc.ExitCode -ne 0 -and $out) { Log "  [STDOUT] $out" }
+                if ($proc.ExitCode -ne 0) {
+                    if ($err) { Log "  [STDERR] $err" } elseif ($out) { Log "  [STDOUT] $out" }
+                }
                 return $proc.ExitCode
             } finally {
                 $Sync.PrepStyle = "Blocks"
@@ -594,42 +701,76 @@ $workerScript = {
                 $rowPath = $job.Path; $mode = $job.Mode; $isInstall = ($mode -eq "Install Disc")
                 $zip = Get-Item -LiteralPath $rowPath
                 $qLabel = "[$preppedIdx/$Total]"
+                $jobIsoDir = Join-Path $TempIsoRoot $zip.BaseName
+                $jobOutDir = Join-Path $TempOutRoot $zip.BaseName
 
                 Log "----------------------------------------"
                 Log "$qLabel Prepping ($mode): $($zip.Name)"
+
+                # Check if converted GOD / XISO output already exists in Temp
+                if (Test-GameOutputReady $jobOutDir $mode) {
+                    Log "Found ready output in Temp ($jobOutDir). Skipping extraction and conversion."
+                    Set-Row $rowPath "Ready for FTP (Cached)"
+                    $Sync.PrepProgress = 100
+                    $Sync.PrepText     = "Prep: $qLabel Cached output ready."
+                    $PrepQueue.Add(@{
+                        Failed = $false; Path = $rowPath; Mode = $mode
+                        ZipName = $zip.Name; ZipBaseName = $zip.BaseName
+                        OutDir = $jobOutDir; QLabel = $qLabel
+                    })
+                    continue
+                }
+
                 $Sync.PrepActive = $true
                 $Sync.PrepSW.Restart()
 
-                # 1. Extract archive (or use .iso directly)
+                # 1. Extract archive (or reuse cached/direct .iso)
+                $cachedIsos = if ($zip.Extension -ne ".iso") { @(Get-ReadyIsoFiles $TempIsoRoot $zip.BaseName) } else { @() }
                 if ($zip.Extension -eq ".iso") {
                     Set-Row $rowPath "1/5 Ready (.iso)"
                     $Sync.PrepText = "Prep: $qLabel Ready (.iso)"
                     Log "[1/5] Source is already an .iso (skipping 7-Zip)."
                     $isoFiles = @($zip)
+                } elseif ($cachedIsos.Count -gt 0) {
+                    Set-Row $rowPath "1/5 ISO Ready (Cached)"
+                    $Sync.PrepText = "Prep: $qLabel Using cached .iso..."
+                    Log "[1/5] Found ready .iso in Temp (skipping 7-Zip)."
+                    $isoFiles = $cachedIsos
                 } else {
                     $szThreads = if ($Cfg.LowImpactPrep -and $Sync.Uploading) { 1 } else { [int]$Cfg.SevenZipThreads }
                     Set-Row $rowPath "1/5 Extracting..."
                     $Sync.PrepText = "Prep: $qLabel Extracting $($zip.Name)..."
                     Log "[1/5] Extracting $($zip.Name) with 7-Zip ($szThreads thread(s))..."
-                    Clear-Dir $TempIsoDir
+                    Clear-Dir $jobIsoDir; New-Item -ItemType Directory -Force -Path $jobIsoDir | Out-Null
+                    $isoLock = Join-Path $jobIsoDir "_working.tmp"
+                    [IO.File]::WriteAllText($isoLock, "")
 
-                    $code = Run-External $Cfg.SevenZipExe "x `"$($zip.FullName)`" `"-o$TempIsoDir`" -y -bsp1 -mmt=$szThreads" $rowPath "1/5 Extracting" "$qLabel Extracting $($zip.Name)" $false
-                    if ($code -eq -999) { Set-Row $rowPath "Cancelled"; Clear-Dir $TempIsoDir; [void]$Sem.Release(); return }
+                    $code = Run-External $Cfg.SevenZipExe "x `"$($zip.FullName)`" `"-o$jobIsoDir`" -y -bsp1 -mmt=$szThreads" $rowPath "1/5 Extracting" "$qLabel Extracting $($zip.Name)" $false
+                    if ($code -eq -999) {
+                        Set-Row $rowPath "Cancelled"
+                        Remove-Item -LiteralPath $jobIsoDir -Recurse -Force -ErrorAction SilentlyContinue
+                        [void]$Sem.Release(); return
+                    }
                     if ($code -ne 0) {
-                        Set-Row $rowPath "Failed (7-Zip)"; Log "ERROR: 7-Zip failed ($code). Skipping."; Clear-Dir $TempIsoDir
+                        Set-Row $rowPath "Failed (7-Zip)"; Log "ERROR: 7-Zip failed ($code). Skipping."
+                        Remove-Item -LiteralPath $jobIsoDir -Recurse -Force -ErrorAction SilentlyContinue
                         $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
                     }
 
-                    $isoFiles = @(Get-ChildItem -LiteralPath $TempIsoDir -Filter "*.iso" -Recurse)
+                    $isoFiles = @(Get-ChildItem -LiteralPath $jobIsoDir -Filter "*.iso" -Recurse)
                     if ($isoFiles.Count -eq 0) {
-                        Set-Row $rowPath "Failed (No ISO)"; Log "ERROR: No .iso found. Skipping."; Clear-Dir $TempIsoDir
+                        Set-Row $rowPath "Failed (No ISO)"; Log "ERROR: No .iso found. Skipping."
+                        Remove-Item -LiteralPath $jobIsoDir -Recurse -Force -ErrorAction SilentlyContinue
                         $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
                     }
+                    Remove-Item -LiteralPath $isoLock -Force -ErrorAction SilentlyContinue
+                    [IO.File]::WriteAllText((Join-Path $jobIsoDir "_iso.ok"), "")
                 }
 
                 # 2. Convert (Play) or Extract XISO (Install)
-                $jobOutDir = Join-Path $TempOutDir "$($zip.BaseName)_$preppedIdx"
                 Clear-Dir $jobOutDir; New-Item -ItemType Directory -Force -Path $jobOutDir | Out-Null
+                $outLock = Join-Path $jobOutDir "_working.tmp"
+                [IO.File]::WriteAllText($outLock, "")
                 Set-Row $rowPath $(if ($isInstall) { "2/5 Extracting XISO..." } else { "2/5 Converting..." })
 
                 $step2Failed = $false
@@ -646,17 +787,27 @@ $workerScript = {
                     if ($code -ne 0)    { $step2Failed = $true; Set-Row $rowPath $(if ($isInstall) { "Failed (XISO)" } else { "Failed (ISO2GOD)" }); Log "ERROR: Tool failed ($code)."; break }
                 }
 
+                if ($step2Failed) {
+                    Remove-Item -LiteralPath $jobOutDir -Recurse -Force -ErrorAction SilentlyContinue
+                    if ($Sync.CancelRequested) {
+                        if (-not $Sync.KeepTempOnExit -and $zip.Extension -ne ".iso") {
+                            Remove-Item -LiteralPath $jobIsoDir -Recurse -Force -ErrorAction SilentlyContinue
+                        }
+                        [void]$Sem.Release(); return
+                    }
+                    $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
+                }
+
+                Remove-Item -LiteralPath $outLock -Force -ErrorAction SilentlyContinue
+                [IO.File]::WriteAllText((Join-Path $jobOutDir "_out.ok"), "")
+
                 # 3. Delete unzipped ISO(s)
                 if ($zip.Extension -ne ".iso") {
                     Set-Row $rowPath "3/5 Deleting ISO..."
                     Log "[3/5] Deleting unzipped ISO(s) (keeping original archive)..."
-                    Clear-Dir $TempIsoDir
-                }
-
-                if ($step2Failed) {
-                    Remove-Item -LiteralPath $jobOutDir -Recurse -Force -ErrorAction SilentlyContinue
-                    if ($Sync.CancelRequested) { [void]$Sem.Release(); return }
-                    $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
+                    if (Test-Path -LiteralPath $jobIsoDir) { Remove-Item -LiteralPath $jobIsoDir -Recurse -Force -ErrorAction SilentlyContinue }
+                    $singleIso = Join-Path $TempIsoRoot "$($zip.BaseName).iso"
+                    if (Test-Path -LiteralPath $singleIso) { Remove-Item -LiteralPath $singleIso -Force -ErrorAction SilentlyContinue }
                 }
 
                 Set-Row $rowPath "Ready for FTP"
@@ -686,10 +837,10 @@ $workerScript = {
     try {
         $rpTrim       = $Cfg.RemoteBasePath.Trim().Trim('/')
         $RemoteBase   = if ($rpTrim) { "/$rpTrim" } else { "" }
-        $TempIsoDir   = Join-Path $Cfg.TempWorkDir "iso"
-        $TempOutDir   = Join-Path $Cfg.TempWorkDir "output"
+        $TempIsoRoot  = Join-Path $Cfg.TempWorkDir "iso"
+        $TempOutRoot  = Join-Path $Cfg.TempWorkDir "output"
         $FailedGodDir = Join-Path $Cfg.TempWorkDir "failed_uploads"
-        New-Item -ItemType Directory -Force -Path $TempIsoDir, $TempOutDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $TempIsoRoot, $TempOutRoot | Out-Null
 
         $Creds = [Net.NetworkCredential]::new($Cfg.FtpUser, $Cfg.FtpPass)
         Update-Overall 0 $Total
@@ -697,7 +848,7 @@ $workerScript = {
 
         $prepRS = [runspacefactory]::CreateRunspace(); $prepRS.Open()
         $prepPS = [powershell]::Create(); $prepPS.Runspace = $prepRS
-        [void]$prepPS.AddScript($prepScript).AddArgument($Cfg).AddArgument($Total).AddArgument($TempIsoDir).AddArgument($TempOutDir).AddArgument($prepQueue).AddArgument($sem).AddArgument($Sync)
+        [void]$prepPS.AddScript($prepScript).AddArgument($Cfg).AddArgument($Total).AddArgument($TempIsoRoot).AddArgument($TempOutRoot).AddArgument($prepQueue).AddArgument($sem).AddArgument($Sync)
         $prepHandle = $prepPS.BeginInvoke()
 
         $doneCount = 0
@@ -713,7 +864,9 @@ $workerScript = {
                 }
                 if ($Sync.CancelRequested) {
                     Set-Row $item.Path "Cancelled"
-                    Remove-Item -LiteralPath $item.OutDir -Recurse -Force -ErrorAction SilentlyContinue
+                    if (-not $Sync.KeepTempOnExit) {
+                        Remove-Item -LiteralPath $item.OutDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
                     break
                 }
 
@@ -785,7 +938,7 @@ $workerScript = {
     } finally {
         if ($prepPS) { try { $prepPS.EndInvoke($prepHandle) } catch { }; $prepPS.Dispose() }
         if ($prepRS) { $prepRS.Close(); $prepRS.Dispose() }
-        if ($Sync.CancelRequested) {
+        if ($Sync.CancelRequested -and -not $Sync.KeepTempOnExit) {
             $leftover = $null
             while ($prepQueue.TryTake([ref]$leftover)) {
                 if ($leftover.OutDir -and (Test-Path -LiteralPath $leftover.OutDir)) {
@@ -890,7 +1043,7 @@ $btnStart.Add_Click({
     $progressBar.Style        = "Blocks"; $progressBar.Value     = 0
 
     $script:Sync.Running = $true; $script:Sync.Paused = $false; $script:Sync.CancelRequested = $false; $script:Sync.Finished = $false
-    $script:Sync.Uploading = $false; $script:Sync.PrepActive = $false
+    $script:Sync.Uploading = $false; $script:Sync.PrepActive = $false; $script:Sync.KeepTempOnExit = $false
     $script:Sync.OverallSW.Restart(); $script:Sync.PrepSW.Reset(); $script:Sync.FtpSW.Reset()
     $script:Sync.OverallProgress = 0; $script:Sync.OverallText = "Overall Batch: 0 / $($jobs.Count) games (0%)"
     $script:Sync.PrepProgress    = 0; $script:Sync.PrepStyle   = "Blocks"; $script:Sync.PrepText   = "Prep: Starting..."
@@ -914,12 +1067,32 @@ $btnCancel.Add_Click({
 
 $form.Add_FormClosing({
     param($s, $e)
-    if ($script:Sync.Running) {
-        if ([Windows.Forms.MessageBox]::Show("A queue is currently running. Cancel it and exit?", "Confirm Exit", "YesNo", "Warning") -eq "No") {
-            $e.Cancel = $true; return
+    $tempDir = $txtTempDir.Text.Trim()
+    $hasTemp = Test-HasTempFiles $tempDir
+
+    if ($script:Sync.Running -or $hasTemp) {
+        $prompt = if ($script:Sync.Running) {
+            "A queue is currently running.`n`nKeep any already extracted ISOs and converted GOD files for next time?`n`nYes = Keep finished temp files & Exit`nNo = Delete temp files & Exit`nCancel = Stay open"
+        } else {
+            "Un-uploaded extracted ISOs or converted GOD files were found in the Temp Folder.`n`nKeep them for next time?`n`nYes = Keep & Exit`nNo = Delete & Exit`nCancel = Stay open"
         }
-        $script:Sync.Paused = $false; $script:Sync.CancelRequested = $true
-        $timer.Stop()
+
+        $res = [Windows.Forms.MessageBox]::Show($prompt, "Confirm Exit", "YesNoCancel", "Warning")
+        if ($res -eq "Cancel") { $e.Cancel = $true; return }
+
+        $script:Sync.KeepTempOnExit = ($res -eq "Yes")
+        if ($script:Sync.Running) {
+            $script:Sync.Paused = $false; $script:Sync.CancelRequested = $true
+            $timer.Stop()
+        }
+        if ($res -eq "No" -and $hasTemp) {
+            foreach ($sub in @("iso", "output")) {
+                $p = Join-Path $tempDir $sub
+                if (Test-Path -LiteralPath $p) {
+                    Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
     }
     Save-Config
 })
