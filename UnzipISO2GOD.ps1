@@ -4,6 +4,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $ScriptDir     = if ($PSScriptRoot) { $PSScriptRoot } else { [AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\') }
 $ConfigFile    = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Config.json"
 $CompletedFile = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Completed.txt"
+$AppVersion    = "0.5"
 
 $Defaults = @{
     ZipFolder = "D:\Xbox360_Zips"; TempWorkDir = "D:\Xbox360_Temp"
@@ -58,7 +59,7 @@ function Add-PathRow($p, $label, $val, $y, $isFolder = $false, $reloadQueue = $f
 
 # ================= BUILD GUI =================
 $form = [Windows.Forms.Form]::new()
-$form.Text          = "Xbox360UnzipISO2GOD"
+$form.Text          = "Xbox360UnzipISO2GOD v$AppVersion"
 $form.Size          = [Drawing.Size]::new(790, 875)
 $form.MinimumSize   = [Drawing.Size]::new(790, 875)
 $form.StartPosition = "CenterScreen"
@@ -123,8 +124,10 @@ $btnMoveUp     = Add-Button $grpQueue "Up"            164 182 36  28
 $btnMoveDown   = Add-Button $grpQueue "Down"          204 182 46  28
 $btnToggleMode = Add-Button $grpQueue "Toggle Mode"   254 182 105 28
 $btnResetHist  = Add-Button $grpQueue "Reset History" 365 182 95  28
-$btnStart      = Add-Button $grpQueue "Start Queue"   512 182 110 28
-$btnCancel     = Add-Button $grpQueue "Cancel"        628 182 110 28
+$btnStart      = Add-Button $grpQueue "Start Queue"   478 182 90  28
+$btnPause      = Add-Button $grpQueue "Pause"         572 182 80  28
+$btnCancel     = Add-Button $grpQueue "Cancel"        656 182 82  28
+$btnPause.Enabled  = $false
 $btnCancel.Enabled = $false
 
 # Section 4: Progress & Log
@@ -154,7 +157,7 @@ $aTBLR = [Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
   $txt7z, $txtRemotePath, $lvQueue, $lblOverall, $progressBarOverall, $lblPrep, $progressBarPrep,
   $lblStatus, $progressBar) | ForEach-Object { $_.Anchor = $aTLR }
 @($btnInfo, $btnZipBrowse, $btnTempBrowse, $btnIsoBrowse, $btnXisoBrowse, $btn7zBrowse,
-  $chkDeleteGod, $btnTestFtp, $btnStart, $btnCancel) | ForEach-Object { $_.Anchor = $aTR }
+  $chkDeleteGod, $btnTestFtp, $btnStart, $btnPause, $btnCancel) | ForEach-Object { $_.Anchor = $aTR }
 $txtLog.Anchor = $aTBLR
 
 # ================= UI LOGIC =================
@@ -219,7 +222,24 @@ function Set-ControlsEnabled($on) {
       $txtExtractXiso, $btnXisoBrowse, $txt7z, $btn7zBrowse, $txtXboxIP, $txtFtpUser, $txtFtpPass,
       $numThreads, $numLookahead, $txtRemotePath, $chkDeleteGod, $btnTestFtp, $btnRefresh, $btnSelectAll,
       $btnSelectNone, $btnMoveUp, $btnMoveDown, $btnToggleMode, $btnResetHist, $btnStart, $lvQueue) | ForEach-Object { $_.Enabled = $on }
+    $btnPause.Enabled  = -not $on
+    if ($on) { $btnPause.Text = "Pause" }
     $btnCancel.Enabled = -not $on
+}
+
+function Test-FtpConnection {
+    $uri  = "ftp://$($txtXboxIP.Text.Trim())/$($txtRemotePath.Text.Trim().Trim('/'))/"
+    $resp = $null
+    try {
+        $req = [Net.FtpWebRequest]::Create($uri)
+        $req.Credentials = [Net.NetworkCredential]::new($txtFtpUser.Text, $txtFtpPass.Text)
+        $req.Method = [Net.WebRequestMethods+Ftp]::ListDirectory
+        $req.UsePassive = $true; $req.KeepAlive = $false; $req.Timeout = 5000
+        $resp = $req.GetResponse()
+        return @{ Ok = $true; Uri = $uri; Error = "" }
+    } catch {
+        return @{ Ok = $false; Uri = $uri; Error = $_.Exception.Message }
+    } finally { if ($resp) { $resp.Close() } }
 }
 
 $btnRefresh.Add_Click({ Load-Queue })
@@ -250,7 +270,7 @@ $btnResetHist.Add_Click({
 
 $btnInfo.Add_Click({
     $f = [Windows.Forms.Form]@{
-        Text = "Xbox360UnzipISO2GOD - Information"; Size = [Drawing.Size]::new(450, 340)
+        Text = "Xbox360UnzipISO2GOD v$AppVersion - Information"; Size = [Drawing.Size]::new(450, 340)
         StartPosition = "CenterParent"; FormBorderStyle = "FixedDialog"
         MaximizeBox = $false; MinimizeBox = $false; Font = [Drawing.Font]::new("Segoe UI", 9)
     }
@@ -276,25 +296,47 @@ $btnInfo.Add_Click({
 
 $btnTestFtp.Add_Click({
     Save-Config
-    $uri = "ftp://$($txtXboxIP.Text.Trim())/$($txtRemotePath.Text.Trim().Trim('/'))/"
-    $lblStatus.Text = "Testing FTP connection to $uri ..."; $form.Refresh()
-    $resp = $null
-    try {
-        $req = [Net.FtpWebRequest]::Create($uri)
-        $req.Credentials = [Net.NetworkCredential]::new($txtFtpUser.Text, $txtFtpPass.Text)
-        $req.Method = [Net.WebRequestMethods+Ftp]::ListDirectory; $req.UsePassive = $true; $req.KeepAlive = $false; $req.Timeout = 5000
-        $resp = $req.GetResponse()
-        $lblStatus.Text = "FTP test succeeded."; Append-Log "FTP Test OK: $uri"
-        [Windows.Forms.MessageBox]::Show("Successfully connected to:`n$uri", "FTP Test Passed", "OK", "Information") | Out-Null
-    } catch {
-        $lblStatus.Text = "FTP test failed."; Append-Log "FTP Test FAILED ($uri): $($_.Exception.Message)"
-        [Windows.Forms.MessageBox]::Show("Could not connect to:`n$uri`n`nError: $($_.Exception.Message)", "FTP Test Failed", "OK", "Error") | Out-Null
-    } finally { if ($resp) { $resp.Close() } }
+    $lblStatus.Text = "Testing FTP connection..."; $form.Refresh()
+    $chk = Test-FtpConnection
+    if ($chk.Ok) {
+        $lblStatus.Text = "FTP test succeeded."; Append-Log "FTP Test OK: $($chk.Uri)"
+        [Windows.Forms.MessageBox]::Show("Successfully connected to:`n$($chk.Uri)", "FTP Test Passed", "OK", "Information") | Out-Null
+    } else {
+        $lblStatus.Text = "FTP test failed."; Append-Log "FTP Test FAILED ($($chk.Uri)): $($chk.Error)"
+        [Windows.Forms.MessageBox]::Show("Could not connect to:`n$($chk.Uri)`n`nError: $($chk.Error)", "FTP Test Failed", "OK", "Error") | Out-Null
+    }
+})
+
+$btnPause.Add_Click({
+    if (-not $script:Sync.Running) { return }
+    if (-not $script:Sync.Paused) {
+        $script:Sync.Paused = $true
+        $btnPause.Text      = "Resume"
+        $lblStatus.Text     = "FTP Upload: Paused."
+        Append-Log "Queue paused by user."
+    } else {
+        $btnPause.Enabled = $false
+        $lblStatus.Text   = "Checking FTP connection before resuming..."
+        $form.Refresh()
+
+        $chk = Test-FtpConnection
+        $btnPause.Enabled = $true
+        if (-not $chk.Ok) {
+            Append-Log "Resume blocked - FTP unreachable ($($chk.Uri)): $($chk.Error)"
+            [Windows.Forms.MessageBox]::Show("Cannot resume: Xbox 360 FTP is unreachable.`n$($chk.Uri)`n`nError: $($chk.Error)", "FTP Check Failed", "OK", "Warning") | Out-Null
+            $lblStatus.Text = "FTP Upload: Paused (FTP unreachable)."
+            return
+        }
+
+        Append-Log "FTP connection verified. Resuming queue..."
+        $script:Sync.Paused = $false
+        $btnPause.Text      = "Pause"
+    }
 })
 
 # ================= BACKGROUND WORKER (MODULAR LOOKAHEAD PIPELINE) =================
 $script:Sync = [hashtable]::Synchronized(@{
-    Running = $false; CancelRequested = $false; Finished = $false
+    Running = $false; Paused = $false; CancelRequested = $false; Finished = $false
     StatusText = "FTP Upload: Ready."; Progress = 0; ProgressStyle = "Blocks"
     PrepText = "Prep: Idle."; PrepProgress = 0; PrepStyle = "Blocks"
     OverallText = "Overall Batch: 0 / 0 games (0%)"; OverallProgress = 0
@@ -327,44 +369,64 @@ $workerScript = {
             $uri = "$RemoteUri/$([Uri]::EscapeDataString($item.Name))"
             if ($item.PSIsContainer) { Upload-FtpDir $item.FullName $uri $Creds $QLabel $State; continue }
 
-            Log "  Uploading: $($item.Name)"
-            $req = [Net.FtpWebRequest]::Create($uri)
-            $req.Credentials = $Creds; $req.Method = [Net.WebRequestMethods+Ftp]::UploadFile
-            $req.UseBinary = $true; $req.UsePassive = $true; $req.KeepAlive = $false
-            $req.Timeout = 600000; $req.ReadWriteTimeout = 600000
+            for ($attempt = 1; $attempt -le 2; $attempt++) {
+                while ($Sync.Paused -and -not $Sync.CancelRequested) { Start-Sleep -Milliseconds 250 }
+                if ($Sync.CancelRequested) { throw "Cancelled by user." }
 
-            $fs = $ftp = $resp = $null
-            try {
-                $fs  = [IO.File]::OpenRead($item.FullName)
-                $ftp = $req.GetRequestStream()
-                $buf = [byte[]]::new(65536)
-                while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
-                    if ($Sync.CancelRequested) { throw "Cancelled by user." }
-                    $ftp.Write($buf, 0, $read)
-                    $State.SentBytes += $read
-                    $now = [datetime]::UtcNow
-                    if (($now - $State.LastUpdate).TotalMilliseconds -ge 1000 -or $State.SentBytes -eq $State.TotalBytes) {
-                        $tot = $State.TotalBytes; $sent = $State.SentBytes
-                        $pct = if ($tot -gt 0) { [int][math]::Min(100, ($sent / $tot) * 100) } else { 100 }
-                        $spd = ""
-                        $el  = ($now - $State.StartTime).TotalSeconds
-                        if ($el -ge 0.5 -and $sent -gt 0) {
-                            $bps = $sent / $el
-                            $eta = [timespan]::FromSeconds([int][math]::Max(0, ($tot - $sent) / $bps))
-                            $etaStr = if ($eta.TotalHours -ge 1) { $eta.ToString("hh\:mm\:ss") } else { $eta.ToString("mm\:ss") }
-                            $spd = " | $([math]::Round($bps / 1MB, 2)) MB/s | ETA $etaStr"
+                Log $(if ($attempt -eq 1) { "  Uploading: $($item.Name)" } else { "  Reconnecting & retrying: $($item.Name)" })
+                $req = [Net.FtpWebRequest]::Create($uri)
+                $req.Credentials = $Creds; $req.Method = [Net.WebRequestMethods+Ftp]::UploadFile
+                $req.UseBinary = $true; $req.UsePassive = $true; $req.KeepAlive = $false
+                $req.Timeout = 600000; $req.ReadWriteTimeout = 600000
+
+                $fs = $ftp = $resp = $null
+                $fileBytesSent = [long]0
+                $wasPaused     = $false
+                try {
+                    $fs  = [IO.File]::OpenRead($item.FullName)
+                    $ftp = $req.GetRequestStream()
+                    $buf = [byte[]]::new(65536)
+                    while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+                        if ($Sync.Paused) {
+                            $wasPaused  = $true
+                            $pauseStart = [datetime]::UtcNow
+                            $Sync.StatusText = "FTP Upload: $QLabel Paused [$($item.Name)]"
+                            while ($Sync.Paused -and -not $Sync.CancelRequested) { Start-Sleep -Milliseconds 250 }
+                            $State.StartTime = $State.StartTime.Add(([datetime]::UtcNow - $pauseStart))
                         }
-                        $Sync.ProgressStyle = "Blocks"; $Sync.Progress = $pct
-                        $Sync.StatusText = "FTP Upload: $QLabel ($([math]::Round($sent/1MB,1)) / $([math]::Round($tot/1MB,1)) MB - $pct%$spd) [$($item.Name)]"
-                        $State.LastUpdate = $now
+                        if ($Sync.CancelRequested) { throw "Cancelled by user." }
+                        $ftp.Write($buf, 0, $read)
+                        $fileBytesSent   += $read
+                        $State.SentBytes += $read
+                        $now = [datetime]::UtcNow
+                        if (($now - $State.LastUpdate).TotalMilliseconds -ge 1000 -or $State.SentBytes -eq $State.TotalBytes) {
+                            $tot = $State.TotalBytes; $sent = $State.SentBytes
+                            $pct = if ($tot -gt 0) { [int][math]::Min(100, ($sent / $tot) * 100) } else { 100 }
+                            $spd = ""
+                            $el  = ($now - $State.StartTime).TotalSeconds
+                            if ($el -ge 0.5 -and $sent -gt 0) {
+                                $bps = $sent / $el
+                                $eta = [timespan]::FromSeconds([int][math]::Max(0, ($tot - $sent) / $bps))
+                                $etaStr = if ($eta.TotalHours -ge 1) { $eta.ToString("hh\:mm\:ss") } else { $eta.ToString("mm\:ss") }
+                                $spd = " | $([math]::Round($bps / 1MB, 2)) MB/s | ETA $etaStr"
+                            }
+                            $Sync.ProgressStyle = "Blocks"; $Sync.Progress = $pct
+                            $Sync.StatusText = "FTP Upload: $QLabel ($([math]::Round($sent/1MB,1)) / $([math]::Round($tot/1MB,1)) MB - $pct%$spd) [$($item.Name)]"
+                            $State.LastUpdate = $now
+                        }
                     }
+                    $ftp.Close(); $ftp = $null
+                    $resp = $req.GetResponse()
+                    break
+                } catch {
+                    if ($Sync.CancelRequested -or -not $wasPaused -or $attempt -ge 2) { throw }
+                    $State.SentBytes -= $fileBytesSent
+                    Log "  FTP connection timed out while paused. Reconnecting..."
+                } finally {
+                    if ($ftp)  { $ftp.Dispose() }
+                    if ($fs)   { $fs.Dispose() }
+                    if ($resp) { $resp.Close() }
                 }
-                $ftp.Close(); $ftp = $null
-                $resp = $req.GetResponse()
-            } finally {
-                if ($ftp)  { $ftp.Dispose() }
-                if ($fs)   { $fs.Dispose() }
-                if ($resp) { $resp.Close() }
             }
         }
     }
@@ -429,6 +491,12 @@ $workerScript = {
                     if ($Sync.CancelRequested) { return }
                 }
                 if ($Sync.CancelRequested) { [void]$Sem.Release(); return }
+
+                if ($Sync.Paused) {
+                    $Sync.PrepText = "Prep: Paused."
+                    while ($Sync.Paused -and -not $Sync.CancelRequested) { Start-Sleep -Milliseconds 250 }
+                    if ($Sync.CancelRequested) { [void]$Sem.Release(); return }
+                }
 
                 $job = $Jobs[$i]; $rowIdx = $job.RowIndex; $mode = $job.Mode; $isInstall = ($mode -eq "Install Disc")
                 $zip = Get-Item -LiteralPath $job.Path
@@ -612,7 +680,7 @@ $workerScript = {
         if ($prepPS) { try { $prepPS.EndInvoke($prepHandle) } catch { }; $prepPS.Dispose() }
         if ($prepRS) { $prepRS.Close(); $prepRS.Dispose() }
         $prepQueue.Dispose(); $sem.Dispose()
-        $Sync.ProgressStyle = "Blocks"; $Sync.PrepStyle = "Blocks"; $Sync.Running = $false; $Sync.Finished = $true
+        $Sync.ProgressStyle = "Blocks"; $Sync.PrepStyle = "Blocks"; $Sync.Running = $false; $Sync.Paused = $false; $Sync.Finished = $true
     }
 }
 
@@ -693,7 +761,7 @@ $btnStart.Add_Click({
     $progressBarPrep.Style    = "Blocks"; $progressBarPrep.Value = 0
     $progressBar.Style        = "Blocks"; $progressBar.Value     = 0
 
-    $script:Sync.Running = $true; $script:Sync.CancelRequested = $false; $script:Sync.Finished = $false
+    $script:Sync.Running = $true; $script:Sync.Paused = $false; $script:Sync.CancelRequested = $false; $script:Sync.Finished = $false
     $script:Sync.OverallProgress = 0; $script:Sync.OverallText = "Overall Batch: 0 / $($jobs.Count) games (0%)"
     $script:Sync.PrepProgress    = 0; $script:Sync.PrepStyle   = "Blocks"; $script:Sync.PrepText   = "Prep: Starting..."
     $script:Sync.Progress        = 0; $script:Sync.ProgressStyle = "Blocks"; $script:Sync.StatusText = "FTP Upload: Waiting for first game..."
@@ -708,7 +776,8 @@ $btnStart.Add_Click({
 
 $btnCancel.Add_Click({
     if ($script:Sync.Running) {
-        $script:Sync.CancelRequested = $true; $btnCancel.Enabled = $false
+        $script:Sync.Paused = $false; $script:Sync.CancelRequested = $true
+        $btnPause.Enabled = $false; $btnCancel.Enabled = $false
         $lblStatus.Text = "Cancelling..."; Append-Log "Cancel requested. Stopping current operations..."
     }
 })
@@ -719,7 +788,7 @@ $form.Add_FormClosing({
         if ([Windows.Forms.MessageBox]::Show("A queue is currently running. Cancel it and exit?", "Confirm Exit", "YesNo", "Warning") -eq "No") {
             $e.Cancel = $true; return
         }
-        $script:Sync.CancelRequested = $true
+        $script:Sync.Paused = $false; $script:Sync.CancelRequested = $true
     }
     Save-Config
 })
