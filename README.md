@@ -20,7 +20,7 @@ Download and place the following CLI tools on your PC (links are also available 
 3. [extract-xiso](https://github.com/XboxDev/extract-xiso/releases) (`extract-xiso.exe`) — Required only if queuing games in Install Disc mode
 
 ### Running the Executable
-1. Download or compile `Xbox360UnzipISO2GOD.exe`.
+1. Download the powershell script and run it or just run the provided Xbox360UnzipISO2GOD.exe.
 2. Launch the app and configure your Archive Folder, Temp Folder, and tool paths under Folders & Tools.
 3. Enter your Xbox 360's IP address, FTP credentials, and Remote Path (default: `/Hdd1/Content/0000000000000000`), then click Test FTP to verify the connection.
 4. Check the games you want to process, verify each row's Mode (`Play (GOD)` vs. `Install Disc`), and click Start Queue.
