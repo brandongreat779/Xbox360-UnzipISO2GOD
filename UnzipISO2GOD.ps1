@@ -98,7 +98,7 @@ $numThreads.Value = [math]::Max(1, [math]::Min(32, [int]$Defaults.Threads))
 Add-Label $grpFtp "Remote Path:" 12 54 78 | Out-Null
 $txtRemotePath = Add-TextBox $grpFtp $Defaults.RemoteBasePath 92 51 205
 
-Add-Label $grpFtp "Lookahead:" 308 54 68 | Out-Null
+$lblLookahead = Add-Label $grpFtp "Lookahead:" 308 54 68
 $numLookahead = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 0; Maximum = 5 }) 378 51 48 23
 $numLookahead.Value = [math]::Max(0, [math]::Min(5, [int]$Defaults.Lookahead))
 
@@ -157,7 +157,7 @@ $aTBLR = [Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
   $txt7z, $txtRemotePath, $lvQueue, $lblOverall, $progressBarOverall, $lblPrep, $progressBarPrep,
   $lblStatus, $progressBar) | ForEach-Object { $_.Anchor = $aTLR }
 @($btnInfo, $btnZipBrowse, $btnTempBrowse, $btnIsoBrowse, $btnXisoBrowse, $btn7zBrowse,
-  $chkDeleteGod, $btnTestFtp, $btnStart, $btnPause, $btnCancel) | ForEach-Object { $_.Anchor = $aTR }
+  $lblLookahead, $numLookahead, $chkDeleteGod, $btnTestFtp, $btnStart, $btnPause, $btnCancel) | ForEach-Object { $_.Anchor = $aTR }
 $txtLog.Anchor = $aTBLR
 
 # ================= UI LOGIC =================
@@ -228,7 +228,8 @@ function Set-ControlsEnabled($on) {
 }
 
 function Test-FtpConnection {
-    $uri  = "ftp://$($txtXboxIP.Text.Trim())/$($txtRemotePath.Text.Trim().Trim('/'))/"
+    $rp   = $txtRemotePath.Text.Trim().Trim('/')
+    $uri  = if ($rp) { "ftp://$($txtXboxIP.Text.Trim())/$rp/" } else { "ftp://$($txtXboxIP.Text.Trim())/" }
     $resp = $null
     try {
         $req = [Net.FtpWebRequest]::Create($uri)
@@ -355,6 +356,21 @@ $workerScript = {
         $Sync.OverallProgress = $pct; $Sync.OverallText = "Overall Batch: $done / $tot games ($pct%)"
     }
 
+    function Ensure-FtpPath($XboxIP, $RemoteBase, $Creds) {
+        if (-not $RemoteBase) { return }
+        $cur = ""
+        foreach ($seg in ($RemoteBase.Trim('/').Split('/') | Where-Object { $_ })) {
+            $cur += "/$([Uri]::EscapeDataString($seg))"
+            $r = $null
+            try {
+                $mk = [Net.FtpWebRequest]::Create("ftp://$XboxIP$cur")
+                $mk.Credentials = $Creds; $mk.Method = [Net.WebRequestMethods+Ftp]::MakeDirectory
+                $mk.UsePassive = $true; $mk.KeepAlive = $false; $mk.Timeout = 15000
+                $r = $mk.GetResponse()
+            } catch { } finally { if ($r) { $r.Close() } }
+        }
+    }
+
     function Upload-FtpDir($LocalPath, $RemoteUri, $Creds, $QLabel, $State) {
         $r = $null
         try {
@@ -369,11 +385,11 @@ $workerScript = {
             $uri = "$RemoteUri/$([Uri]::EscapeDataString($item.Name))"
             if ($item.PSIsContainer) { Upload-FtpDir $item.FullName $uri $Creds $QLabel $State; continue }
 
-            for ($attempt = 1; $attempt -le 2; $attempt++) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
                 while ($Sync.Paused -and -not $Sync.CancelRequested) { Start-Sleep -Milliseconds 250 }
                 if ($Sync.CancelRequested) { throw "Cancelled by user." }
 
-                Log $(if ($attempt -eq 1) { "  Uploading: $($item.Name)" } else { "  Reconnecting & retrying: $($item.Name)" })
+                Log $(if ($attempt -eq 1) { "  Uploading: $($item.Name)" } else { "  Reconnecting & retrying ($attempt/3): $($item.Name)" })
                 $req = [Net.FtpWebRequest]::Create($uri)
                 $req.Credentials = $Creds; $req.Method = [Net.WebRequestMethods+Ftp]::UploadFile
                 $req.UseBinary = $true; $req.UsePassive = $true; $req.KeepAlive = $false
@@ -381,14 +397,12 @@ $workerScript = {
 
                 $fs = $ftp = $resp = $null
                 $fileBytesSent = [long]0
-                $wasPaused     = $false
                 try {
                     $fs  = [IO.File]::OpenRead($item.FullName)
                     $ftp = $req.GetRequestStream()
                     $buf = [byte[]]::new(65536)
                     while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
                         if ($Sync.Paused) {
-                            $wasPaused  = $true
                             $pauseStart = [datetime]::UtcNow
                             $Sync.StatusText = "FTP Upload: $QLabel Paused [$($item.Name)]"
                             while ($Sync.Paused -and -not $Sync.CancelRequested) { Start-Sleep -Milliseconds 250 }
@@ -419,9 +433,10 @@ $workerScript = {
                     $resp = $req.GetResponse()
                     break
                 } catch {
-                    if ($Sync.CancelRequested -or -not $wasPaused -or $attempt -ge 2) { throw }
+                    if ($Sync.CancelRequested -or $attempt -ge 3) { throw }
                     $State.SentBytes -= $fileBytesSent
-                    Log "  FTP connection timed out while paused. Reconnecting..."
+                    Log "  FTP error on $($item.Name) ($($_.Exception.Message)). Retrying in 2s..."
+                    Start-Sleep -Seconds 2
                 } finally {
                     if ($ftp)  { $ftp.Dispose() }
                     if ($fs)   { $fs.Dispose() }
@@ -585,7 +600,8 @@ $workerScript = {
     $prepRS    = $prepPS = $prepHandle = $null
 
     try {
-        $RemoteBase   = "/" + $Cfg.RemoteBasePath.Trim('/')
+        $rpTrim       = $Cfg.RemoteBasePath.Trim().Trim('/')
+        $RemoteBase   = if ($rpTrim) { "/$rpTrim" } else { "" }
         $TempIsoDir   = Join-Path $Cfg.TempWorkDir "iso"
         $TempOutDir   = Join-Path $Cfg.TempWorkDir "output"
         $FailedGodDir = Join-Path $Cfg.TempWorkDir "failed_uploads"
@@ -638,12 +654,14 @@ $workerScript = {
                     }
                     if ($titleFolders.Count -eq 0) { throw "No Title ID folder found to upload." }
 
+                    Ensure-FtpPath $Cfg.XboxIP $RemoteBase $Creds
+
                     $totBytes = [long]0
                     foreach ($tf in $titleFolders) { Get-ChildItem -LiteralPath $tf.FullName -File -Recurse | ForEach-Object { $totBytes += $_.Length } }
                     $ftpState = @{ TotalBytes = $totBytes; SentBytes = [long]0; StartTime = [datetime]::UtcNow; LastUpdate = [datetime]::MinValue }
 
                     foreach ($tf in $titleFolders) {
-                        Upload-FtpDir $tf.FullName "ftp://$($Cfg.XboxIP)$RemoteBase/$($tf.Name)" $Creds $item.QLabel $ftpState
+                        Upload-FtpDir $tf.FullName "ftp://$($Cfg.XboxIP)$RemoteBase/$([Uri]::EscapeDataString($tf.Name))" $Creds $item.QLabel $ftpState
                     }
 
                     # 5. Cleanup
@@ -679,6 +697,14 @@ $workerScript = {
     } finally {
         if ($prepPS) { try { $prepPS.EndInvoke($prepHandle) } catch { }; $prepPS.Dispose() }
         if ($prepRS) { $prepRS.Close(); $prepRS.Dispose() }
+        if ($Sync.CancelRequested) {
+            $leftover = $null
+            while ($prepQueue.TryTake([ref]$leftover)) {
+                if ($leftover.OutDir -and (Test-Path -LiteralPath $leftover.OutDir)) {
+                    Remove-Item -LiteralPath $leftover.OutDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
         $prepQueue.Dispose(); $sem.Dispose()
         $Sync.ProgressStyle = "Blocks"; $Sync.PrepStyle = "Blocks"; $Sync.Running = $false; $Sync.Paused = $false; $Sync.Finished = $true
     }
@@ -789,6 +815,7 @@ $form.Add_FormClosing({
             $e.Cancel = $true; return
         }
         $script:Sync.Paused = $false; $script:Sync.CancelRequested = $true
+        $timer.Stop()
     }
     Save-Config
 })
