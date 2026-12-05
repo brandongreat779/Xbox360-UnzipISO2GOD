@@ -1,7 +1,7 @@
 # Xbox360-UnzipISO2GOD
 Unzips .zip, .rar, and .7z files to ISO in a temporary folder. Uses ISO2GOD-rs or extract-xiso to convert ISO to GoD format and uploads via FTP to your 360 and then deletes everything aside from your original archive.
 
-A Windows PowerShell GUI tool that automates extracting Xbox 360 game archives, converting ISOs to **Games on Demand (GOD)** or extracting **Install Discs**, and uploading them directly to a modded Xbox 360 (RGH/JTAG) over FTP.
+A GUI tool that automates extracting Xbox 360 game archives, converting ISOs to Games on Demand (GOD) or extracting Install Discs, and uploading them directly to a modded Xbox 360 over FTP.
 
 ## Features
 - Batch Queue & Auto-Resume: Queue multiple games, reorder them, and track completed uploads in `Xbox360UnzipISO2GOD-Completed.txt` so interrupted batches pick up where they left off. Includes a Reset History button to clear completed items.
@@ -13,7 +13,6 @@ A Windows PowerShell GUI tool that automates extracting Xbox 360 game archives, 
 - Live Dual Progress Bars: Tracks overall batch progress alongside live 7-Zip extraction percentages and game-wide FTP upload progress (MB transferred, speed in MB/s, and ETA).
 - Persistent Config & FTP Testing: Saves all paths and FTP credentials to `Xbox360UnzipISO2GOD-Config.json` and includes a one-click Test FTP button.
 ## Requirements
-
 Download and place the following CLI tools on your PC (links are also available inside the app's Info button):
 
 1. [7-Zip](https://github.com/ip7z/7zip/releases) (`7z.exe`) — Archive extraction ([official site](https://www.7-zip.org/))
