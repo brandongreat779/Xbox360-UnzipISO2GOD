@@ -10,8 +10,10 @@ A GUI tool that automates extracting Xbox 360 game archives, converting ISOs to 
   - Play (GOD): Converts `.iso` files using `iso2god-rs` with `--trim` and multi-threading. Standard multi-disc games merge cleanly into the same Title ID folder.
   - Install Disc: Extracts mandatory install discs (e.g., GTA V, Halo 4, Forza Motorsport 4) using `extract-xiso` and uploads the `Content\0000000000000000\<TitleID>` folder directly. Filenames containing `install` auto-select this mode, or use Toggle Mode to switch manually.
 - Disk-Space Friendly: Deletes extracted `.iso` files immediately after conversion/extraction, and optionally deletes local GOD/output files after a successful FTP transfer—while keeping your original archives untouched. Failed FTP uploads are preserved in a `failed_uploads` folder for manual retry.
-- Live Dual Progress Bars: Tracks overall batch progress alongside live 7-Zip extraction percentages and game-wide FTP upload progress (MB transferred, speed in MB/s, and ETA).
-- Persistent Config & FTP Testing: Saves all paths and FTP credentials to `Xbox360UnzipISO2GOD-Config.json` and includes a one-click Test FTP button.
+- Live Progress Bars:
+  - Tracks overall batch progress alongside live 7-Zip extraction percentages
+  - Game-wide FTP upload progress (MB transferred, speed in MB/s, and ETA).
+- Persistent Config & FTP Testing: Saves all paths and FTP credentials to `Xbox360UnzipISO2GOD-Config.json` and includes Test FTP button.
 ## Requirements
 Download and place the following CLI tools on your PC (links are also available inside the app's Info button):
 
