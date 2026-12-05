@@ -4,14 +4,14 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $ScriptDir     = if ($PSScriptRoot) { $PSScriptRoot } else { [AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\') }
 $ConfigFile    = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Config.json"
 $CompletedFile = Join-Path $ScriptDir "Xbox360UnzipISO2GOD-Completed.txt"
-$AppVersion    = "0.5"
+$AppVersion    = "0.06"
 
 $Defaults = @{
     ZipFolder = "D:\Xbox360_Zips"; TempWorkDir = "D:\Xbox360_Temp"
     Iso2GodExe = "C:\Tools\iso2god-rs.exe"; ExtractXisoExe = "C:\Tools\extract-xiso.exe"
     SevenZipExe = "C:\Program Files\7-Zip\7z.exe"; XboxIP = "192.168.1.50"
     FtpUser = "xboxftp"; FtpPass = "xboxftp"; RemoteBasePath = "/Hdd1/Content/0000000000000000"
-    Threads = 4; Lookahead = 1; DeleteLocalGod = $true
+    Threads = 4; SevenZipThreads = 2; Lookahead = 1; LowImpactPrep = $true; DeleteLocalGod = $true
 }
 
 if (Test-Path -LiteralPath $ConfigFile) {
@@ -60,8 +60,8 @@ function Add-PathRow($p, $label, $val, $y, $isFolder = $false, $reloadQueue = $f
 # ================= BUILD GUI =================
 $form = [Windows.Forms.Form]::new()
 $form.Text          = "Xbox360UnzipISO2GOD v$AppVersion"
-$form.Size          = [Drawing.Size]::new(790, 875)
-$form.MinimumSize   = [Drawing.Size]::new(790, 875)
+$form.Size          = [Drawing.Size]::new(790, 903)
+$form.MinimumSize   = [Drawing.Size]::new(790, 903)
 $form.StartPosition = "CenterScreen"
 $form.Font          = [Drawing.Font]::new("Segoe UI", 9)
 
@@ -86,29 +86,38 @@ $txtExtractXiso, $btnXisoBrowse = Add-PathRow $grpPaths "extract-xiso.exe:"     
 $txt7z,          $btn7zBrowse   = Add-PathRow $grpPaths "7z.exe:"                  $Defaults.SevenZipExe    133 $false $false
 
 # Group 2: FTP & Options
-$grpFtp = Add-Ctrl $form ([Windows.Forms.GroupBox]@{ Text = "Xbox 360 FTP & Options" }) 12 184 750 86
-Add-Label $grpFtp "Xbox IP:"  12  24 60 | Out-Null; $txtXboxIP  = Add-TextBox $grpFtp $Defaults.XboxIP  75  21 130
-Add-Label $grpFtp "FTP User:" 220 24 65 | Out-Null; $txtFtpUser = Add-TextBox $grpFtp $Defaults.FtpUser 288 21 100
-Add-Label $grpFtp "FTP Pass:" 402 24 65 | Out-Null; $txtFtpPass = Add-TextBox $grpFtp $Defaults.FtpPass 470 21 100 $true
-Add-Label $grpFtp "Threads:"  585 24 58 | Out-Null
+$grpFtp = Add-Ctrl $form ([Windows.Forms.GroupBox]@{ Text = "Xbox 360 FTP & Options" }) 12 184 750 114
+Add-Label $grpFtp "Xbox IP:"     12  24 58 | Out-Null; $txtXboxIP  = Add-TextBox $grpFtp $Defaults.XboxIP  74  21 130
+Add-Label $grpFtp "FTP User:"    218 24 62 | Out-Null; $txtFtpUser = Add-TextBox $grpFtp $Defaults.FtpUser 284 21 100
+Add-Label $grpFtp "FTP Pass:"    398 24 62 | Out-Null; $txtFtpPass = Add-TextBox $grpFtp $Defaults.FtpPass 464 21 100 $true
+Add-Label $grpFtp "FTP Threads:" 578 24 82 | Out-Null
 
-$numThreads = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 1; Maximum = 32 }) 658 21 80 23
+$numThreads = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 1; Maximum = 32 }) 664 21 74 23
 $numThreads.Value = [math]::Max(1, [math]::Min(32, [int]$Defaults.Threads))
 
 Add-Label $grpFtp "Remote Path:" 12 54 78 | Out-Null
-$txtRemotePath = Add-TextBox $grpFtp $Defaults.RemoteBasePath 92 51 205
+$txtRemotePath = Add-TextBox $grpFtp $Defaults.RemoteBasePath 92 51 410
 
-$lblLookahead = Add-Label $grpFtp "Lookahead:" 308 54 68
-$numLookahead = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 0; Maximum = 5 }) 378 51 48 23
+$lblLookahead = Add-Label $grpFtp "Lookahead:" 514 54 68
+$numLookahead = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 0; Maximum = 5 }) 584 51 54 23
 $numLookahead.Value = [math]::Max(0, [math]::Min(5, [int]$Defaults.Lookahead))
+
+$btnTestFtp = Add-Button $grpFtp "Test FTP" 658 50 80
+
+Add-Label $grpFtp "7z Threads:" 12 84 78 | Out-Null
+$num7zThreads = Add-Ctrl $grpFtp ([Windows.Forms.NumericUpDown]@{ Minimum = 1; Maximum = 32 }) 92 81 54 23
+$num7zThreads.Value = [math]::Max(1, [math]::Min(32, [int]$Defaults.SevenZipThreads))
+
+$chkLowImpact = Add-Ctrl $grpFtp ([Windows.Forms.CheckBox]@{
+    Text = "Low-Impact Prep (Idle priority, 1 thread during FTP)"; Checked = [bool]$Defaults.LowImpactPrep
+}) 162 82 320 22
 
 $chkDeleteGod = Add-Ctrl $grpFtp ([Windows.Forms.CheckBox]@{
     Text = "Delete local output after upload"; Checked = [bool]$Defaults.DeleteLocalGod
-}) 436 52 214 22
-$btnTestFtp = Add-Button $grpFtp "Test FTP" 658 50 80
+}) 496 82 242 22
 
 # Group 3: Queue
-$grpQueue = Add-Ctrl $form ([Windows.Forms.GroupBox]@{ Text = "Queue (Checked items will run in order)" }) 12 276 750 224
+$grpQueue = Add-Ctrl $form ([Windows.Forms.GroupBox]@{ Text = "Queue (Checked items will run in order)" }) 12 304 750 224
 $lvQueue  = Add-Ctrl $grpQueue ([Windows.Forms.ListView]@{
     View = "Details"; CheckBoxes = $true; FullRowSelect = $true; GridLines = $true; HideSelection = $false
 }) 12 22 726 152
@@ -116,6 +125,12 @@ $lvQueue.Columns.Add("#", 48) | Out-Null
 $lvQueue.Columns.Add("Game (.zip / .7z / .rar / .iso)", 385) | Out-Null
 $lvQueue.Columns.Add("Mode", 100) | Out-Null
 $lvQueue.Columns.Add("Status", 165) | Out-Null
+
+$script:UpdatingQueueUI = $false
+$lvQueue.Add_ItemCheck({
+    param($s, $e)
+    if ($script:Sync.Running -and -not $script:UpdatingQueueUI) { $e.NewValue = $e.CurrentValue }
+})
 
 $btnRefresh    = Add-Button $grpQueue "Refresh"       12  182 60  28
 $btnSelectAll  = Add-Button $grpQueue "All"           76  182 36  28
@@ -132,21 +147,21 @@ $btnCancel.Enabled = $false
 
 # Section 4: Progress & Log
 $boldFont           = [Drawing.Font]::new("Segoe UI", 9, [Drawing.FontStyle]::Bold)
-$lblOverall         = Add-Label $form "Overall Batch: 0 / 0 games (0%)" 14 508 746; $lblOverall.Font = $boldFont
-$progressBarOverall = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 528 750 16
+$lblOverall         = Add-Label $form "Overall Batch: 0 / 0 games (0%) | Elapsed: 00:00" 14 536 746; $lblOverall.Font = $boldFont
+$progressBarOverall = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 556 750 16
 
-$lblPrep            = Add-Label $form "Prep: Idle." 14 550 746; $lblPrep.Font = $boldFont
-$progressBarPrep    = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 570 750 18
+$lblPrep            = Add-Label $form "Prep: Idle. | Elapsed: 00:00" 14 578 746; $lblPrep.Font = $boldFont
+$progressBarPrep    = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 598 750 18
 
-$lblStatus          = Add-Label $form "FTP Upload: Ready." 14 594 746; $lblStatus.Font = $boldFont
-$progressBar        = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 614 750 18
+$lblStatus          = Add-Label $form "FTP Upload: Ready. | Elapsed: 00:00" 14 622 746; $lblStatus.Font = $boldFont
+$progressBar        = Add-Ctrl $form ([Windows.Forms.ProgressBar]@{ Minimum = 0; Maximum = 100 }) 12 642 750 18
 
 $txtLog = Add-Ctrl $form ([Windows.Forms.TextBox]@{
     Multiline = $true; ReadOnly = $true; ScrollBars = "Vertical"
     BackColor = [Drawing.Color]::FromArgb(24, 24, 24)
     ForeColor = [Drawing.Color]::FromArgb(225, 225, 225)
     Font      = [Drawing.Font]::new("Consolas", 9)
-}) 12 640 750 184
+}) 12 668 750 184
 
 # Resize Anchors
 $aTLR  = [Windows.Forms.AnchorStyles]"Top, Left, Right"
@@ -163,16 +178,22 @@ $txtLog.Anchor = $aTBLR
 # ================= UI LOGIC =================
 function Get-CurrentConfig {
     @{
-        ZipFolder      = $txtZipFolder.Text.Trim();   TempWorkDir    = $txtTempDir.Text.Trim()
-        Iso2GodExe     = $txtIso2God.Text.Trim();     ExtractXisoExe = $txtExtractXiso.Text.Trim()
-        SevenZipExe    = $txt7z.Text.Trim();          XboxIP         = $txtXboxIP.Text.Trim()
-        FtpUser        = $txtFtpUser.Text;            FtpPass        = $txtFtpPass.Text
-        RemoteBasePath = $txtRemotePath.Text.Trim();  Threads        = [int]$numThreads.Value
-        Lookahead      = [int]$numLookahead.Value;    DeleteLocalGod = $chkDeleteGod.Checked
+        ZipFolder       = $txtZipFolder.Text.Trim();   TempWorkDir    = $txtTempDir.Text.Trim()
+        Iso2GodExe      = $txtIso2God.Text.Trim();     ExtractXisoExe = $txtExtractXiso.Text.Trim()
+        SevenZipExe     = $txt7z.Text.Trim();          XboxIP         = $txtXboxIP.Text.Trim()
+        FtpUser         = $txtFtpUser.Text;            FtpPass        = $txtFtpPass.Text
+        RemoteBasePath  = $txtRemotePath.Text.Trim();  Threads        = [int]$numThreads.Value
+        SevenZipThreads = [int]$num7zThreads.Value;    Lookahead      = [int]$numLookahead.Value
+        LowImpactPrep   = $chkLowImpact.Checked;       DeleteLocalGod = $chkDeleteGod.Checked
     }
 }
 function Save-Config { try { Get-CurrentConfig | ConvertTo-Json | Set-Content -LiteralPath $ConfigFile -Encoding UTF8 } catch { } }
 function Append-Log($m) { $txtLog.AppendText("[$(Get-Date -Format 'HH:mm:ss')] $m`r`n") }
+function Format-Elapsed($sw) {
+    $ts = $sw.Elapsed
+    if ($ts.TotalHours -ge 1) { return $ts.ToString("hh\:mm\:ss") }
+    return $ts.ToString("mm\:ss")
+}
 
 function Load-Queue {
     $lvQueue.Items.Clear()
@@ -210,18 +231,42 @@ function Move-QueueItem($delta) {
     $idx = $lvQueue.SelectedIndices[0]
     $new = $idx + $delta
     if ($new -lt 0 -or $new -ge $lvQueue.Items.Count) { return }
-    $item = $lvQueue.Items[$idx]
-    $lvQueue.Items.RemoveAt($idx)
-    $lvQueue.Items.Insert($new, $item)
-    $item.Selected = $true; $item.EnsureVisible()
-    for ($i = 0; $i -lt $lvQueue.Items.Count; $i++) { $lvQueue.Items[$i].Text = ($i + 1).ToString() }
+
+    if ($script:Sync.Running) {
+        if ($lvQueue.Items[$idx].SubItems[3].Text -ne "Queued" -or $lvQueue.Items[$new].SubItems[3].Text -ne "Queued") {
+            return
+        }
+    }
+
+    $script:UpdatingQueueUI = $true
+    try {
+        $item = $lvQueue.Items[$idx]
+        $lvQueue.Items.RemoveAt($idx)
+        $lvQueue.Items.Insert($new, $item)
+        $item.Selected = $true; $item.EnsureVisible()
+        for ($i = 0; $i -lt $lvQueue.Items.Count; $i++) { $lvQueue.Items[$i].Text = ($i + 1).ToString() }
+    } finally { $script:UpdatingQueueUI = $false }
+
+    if ($script:Sync.Running) {
+        [Threading.Monitor]::Enter($script:Sync.PendingJobs.SyncRoot)
+        try {
+            $script:Sync.PendingJobs.Clear()
+            for ($i = 0; $i -lt $lvQueue.Items.Count; $i++) {
+                $it = $lvQueue.Items[$i]
+                if ($it.SubItems[3].Text -eq "Queued") {
+                    [void]$script:Sync.PendingJobs.Add(@{ Path = [string]$it.Tag; Mode = $it.SubItems[2].Text })
+                }
+            }
+        } finally { [Threading.Monitor]::Exit($script:Sync.PendingJobs.SyncRoot) }
+    }
 }
 
 function Set-ControlsEnabled($on) {
     @($txtZipFolder, $btnZipBrowse, $txtTempDir, $btnTempBrowse, $txtIso2God, $btnIsoBrowse,
       $txtExtractXiso, $btnXisoBrowse, $txt7z, $btn7zBrowse, $txtXboxIP, $txtFtpUser, $txtFtpPass,
-      $numThreads, $numLookahead, $txtRemotePath, $chkDeleteGod, $btnTestFtp, $btnRefresh, $btnSelectAll,
-      $btnSelectNone, $btnMoveUp, $btnMoveDown, $btnToggleMode, $btnResetHist, $btnStart, $lvQueue) | ForEach-Object { $_.Enabled = $on }
+      $numThreads, $num7zThreads, $numLookahead, $txtRemotePath, $chkLowImpact, $chkDeleteGod,
+      $btnTestFtp, $btnRefresh, $btnSelectAll, $btnSelectNone,
+      $btnToggleMode, $btnResetHist, $btnStart) | ForEach-Object { $_.Enabled = $on }
     $btnPause.Enabled  = -not $on
     if ($on) { $btnPause.Text = "Pause" }
     $btnCancel.Enabled = -not $on
@@ -312,8 +357,11 @@ $btnPause.Add_Click({
     if (-not $script:Sync.Running) { return }
     if (-not $script:Sync.Paused) {
         $script:Sync.Paused = $true
-        $btnPause.Text      = "Resume"
-        $lblStatus.Text     = "FTP Upload: Paused."
+        $script:Sync.OverallSW.Stop()
+        $script:Sync.PrepSW.Stop()
+        $script:Sync.FtpSW.Stop()
+        $btnPause.Text  = "Resume"
+        $lblStatus.Text = "FTP Upload: Paused. | Elapsed: $(Format-Elapsed $script:Sync.FtpSW)"
         Append-Log "Queue paused by user."
     } else {
         $btnPause.Enabled = $false
@@ -325,11 +373,14 @@ $btnPause.Add_Click({
         if (-not $chk.Ok) {
             Append-Log "Resume blocked - FTP unreachable ($($chk.Uri)): $($chk.Error)"
             [Windows.Forms.MessageBox]::Show("Cannot resume: Xbox 360 FTP is unreachable.`n$($chk.Uri)`n`nError: $($chk.Error)", "FTP Check Failed", "OK", "Warning") | Out-Null
-            $lblStatus.Text = "FTP Upload: Paused (FTP unreachable)."
+            $lblStatus.Text = "FTP Upload: Paused (FTP unreachable). | Elapsed: $(Format-Elapsed $script:Sync.FtpSW)"
             return
         }
 
         Append-Log "FTP connection verified. Resuming queue..."
+        $script:Sync.OverallSW.Start()
+        if ($script:Sync.PrepActive) { $script:Sync.PrepSW.Start() }
+        if ($script:Sync.Uploading)  { $script:Sync.FtpSW.Start() }
         $script:Sync.Paused = $false
         $btnPause.Text      = "Pause"
     }
@@ -338,19 +389,26 @@ $btnPause.Add_Click({
 # ================= BACKGROUND WORKER (MODULAR LOOKAHEAD PIPELINE) =================
 $script:Sync = [hashtable]::Synchronized(@{
     Running = $false; Paused = $false; CancelRequested = $false; Finished = $false
+    Uploading = $false; PrepActive = $false
+    OverallSW = [Diagnostics.Stopwatch]::new()
+    PrepSW    = [Diagnostics.Stopwatch]::new()
+    FtpSW     = [Diagnostics.Stopwatch]::new()
     StatusText = "FTP Upload: Ready."; Progress = 0; ProgressStyle = "Blocks"
     PrepText = "Prep: Idle."; PrepProgress = 0; PrepStyle = "Blocks"
     OverallText = "Overall Batch: 0 / 0 games (0%)"; OverallProgress = 0
-    Logs = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+    PendingJobs  = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
+    Logs         = [Collections.Concurrent.ConcurrentQueue[string]]::new()
     QueueUpdates = [Collections.Concurrent.ConcurrentQueue[hashtable]]::new()
 })
 $script:WorkerRunspace = $script:WorkerPS = $script:WorkerHandle = $null
 
 $workerScript = {
-    param($Cfg, $Jobs, $CompletedFile, $Sync)
+    param($Cfg, $Total, $CompletedFile, $Sync)
+
+    try { [Threading.Thread]::CurrentThread.Priority = [Threading.ThreadPriority]::AboveNormal } catch { }
 
     function Log($m) { $Sync.Logs.Enqueue($m) }
-    function Set-Row($idx, $st, $uncheck = $false) { $Sync.QueueUpdates.Enqueue(@{ RowIndex = $idx; Status = $st; Uncheck = $uncheck }) }
+    function Set-Row($path, $st, $uncheck = $false) { $Sync.QueueUpdates.Enqueue(@{ Path = $path; Status = $st; Uncheck = $uncheck }) }
     function Update-Overall($done, $tot) {
         $pct = if ($tot -gt 0) { [int][math]::Min(100, ($done / $tot) * 100) } else { 100 }
         $Sync.OverallProgress = $pct; $Sync.OverallText = "Overall Batch: $done / $tot games ($pct%)"
@@ -400,7 +458,7 @@ $workerScript = {
                 try {
                     $fs  = [IO.File]::OpenRead($item.FullName)
                     $ftp = $req.GetRequestStream()
-                    $buf = [byte[]]::new(65536)
+                    $buf = [byte[]]::new(262144)
                     while (($read = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
                         if ($Sync.Paused) {
                             $pauseStart = [datetime]::UtcNow
@@ -446,15 +504,15 @@ $workerScript = {
         }
     }
 
-    # Producer script: extracts & converts up to (1 + Lookahead) games in the pipeline
+    # Producer script: dynamically pulls from PendingJobs up to (1 + Lookahead) games in the pipeline
     $prepScript = {
-        param($Cfg, $Jobs, $TempIsoDir, $TempOutDir, $PrepQueue, $Sem, $Sync)
+        param($Cfg, $Total, $TempIsoDir, $TempOutDir, $PrepQueue, $Sem, $Sync)
 
         function Log($m) { $Sync.Logs.Enqueue($m) }
-        function Set-Row($idx, $st) { $Sync.QueueUpdates.Enqueue(@{ RowIndex = $idx; Status = $st; Uncheck = $false }) }
+        function Set-Row($path, $st) { $Sync.QueueUpdates.Enqueue(@{ Path = $path; Status = $st; Uncheck = $false }) }
         function Clear-Dir($p) { if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue } }
 
-        function Run-External($Exe, $ArgsStr, $RowIdx, $RowPrefix, $StatusPrefix, $Marquee = $false) {
+        function Run-External($Exe, $ArgsStr, $RowPath, $RowPrefix, $StatusPrefix, $Marquee = $false) {
             $psi = [Diagnostics.ProcessStartInfo]@{
                 FileName = $Exe; Arguments = $ArgsStr; UseShellExecute = $false; CreateNoWindow = $true
                 RedirectStandardOutput = $true; RedirectStandardError = $true
@@ -463,7 +521,14 @@ $workerScript = {
             try {
                 $Sync.PrepStyle = if ($Marquee) { "Marquee" } else { "Blocks" }
                 if (-not $Marquee) { $Sync.PrepProgress = 0 }
-                $proc    = [Diagnostics.Process]::Start($psi)
+                $proc = [Diagnostics.Process]::Start($psi)
+                try {
+                    $proc.PriorityClass = if ($Cfg.LowImpactPrep) {
+                        [Diagnostics.ProcessPriorityClass]::Idle
+                    } else {
+                        [Diagnostics.ProcessPriorityClass]::BelowNormal
+                    }
+                } catch { }
                 $errTask = $proc.StandardError.ReadToEndAsync()
                 $outBuf  = [Text.StringBuilder]::new()
                 $buf     = [char[]]::new(256)
@@ -480,7 +545,7 @@ $workerScript = {
                         $m = [regex]::Matches($chunk, '(\d{1,3})%')
                         if ($m.Count -gt 0 -and ([datetime]::UtcNow - $last).TotalMilliseconds -ge 500) {
                             $pct = [int]$m[$m.Count - 1].Groups[1].Value
-                            Set-Row $RowIdx "$RowPrefix ($pct%)"
+                            Set-Row $RowPath "$RowPrefix ($pct%)"
                             $Sync.PrepStyle = "Blocks"; $Sync.PrepProgress = [math]::Min(100, $pct)
                             $Sync.PrepText  = "Prep: $StatusPrefix ($pct%)"
                             $last = [datetime]::UtcNow
@@ -499,8 +564,10 @@ $workerScript = {
         }
 
         try {
-            $Total = $Jobs.Count
-            for ($i = 0; $i -lt $Total; $i++) {
+            $preppedIdx = 0
+            while ($true) {
+                $Sync.PrepActive = $false
+                $Sync.PrepSW.Reset()
                 $Sync.PrepText = "Prep: Waiting for upload slot..."
                 while (-not $Sem.Wait(200)) {
                     if ($Sync.CancelRequested) { return }
@@ -513,60 +580,75 @@ $workerScript = {
                     if ($Sync.CancelRequested) { [void]$Sem.Release(); return }
                 }
 
-                $job = $Jobs[$i]; $rowIdx = $job.RowIndex; $mode = $job.Mode; $isInstall = ($mode -eq "Install Disc")
-                $zip = Get-Item -LiteralPath $job.Path
-                $qLabel = "[$($i + 1)/$Total]"
+                $job = $null
+                [Threading.Monitor]::Enter($Sync.PendingJobs.SyncRoot)
+                try {
+                    if ($Sync.PendingJobs.Count -gt 0) {
+                        $job = $Sync.PendingJobs[0]
+                        $Sync.PendingJobs.RemoveAt(0)
+                    }
+                } finally { [Threading.Monitor]::Exit($Sync.PendingJobs.SyncRoot) }
+                if ($null -eq $job) { [void]$Sem.Release(); break }
+
+                $preppedIdx++
+                $rowPath = $job.Path; $mode = $job.Mode; $isInstall = ($mode -eq "Install Disc")
+                $zip = Get-Item -LiteralPath $rowPath
+                $qLabel = "[$preppedIdx/$Total]"
 
                 Log "----------------------------------------"
                 Log "$qLabel Prepping ($mode): $($zip.Name)"
+                $Sync.PrepActive = $true
+                $Sync.PrepSW.Restart()
 
                 # 1. Extract archive (or use .iso directly)
                 if ($zip.Extension -eq ".iso") {
-                    Set-Row $rowIdx "1/5 Ready (.iso)"
+                    Set-Row $rowPath "1/5 Ready (.iso)"
                     $Sync.PrepText = "Prep: $qLabel Ready (.iso)"
                     Log "[1/5] Source is already an .iso (skipping 7-Zip)."
                     $isoFiles = @($zip)
                 } else {
-                    Set-Row $rowIdx "1/5 Extracting..."
+                    $szThreads = if ($Cfg.LowImpactPrep -and $Sync.Uploading) { 1 } else { [int]$Cfg.SevenZipThreads }
+                    Set-Row $rowPath "1/5 Extracting..."
                     $Sync.PrepText = "Prep: $qLabel Extracting $($zip.Name)..."
-                    Log "[1/5] Extracting $($zip.Name) with 7-Zip..."
+                    Log "[1/5] Extracting $($zip.Name) with 7-Zip ($szThreads thread(s))..."
                     Clear-Dir $TempIsoDir
 
-                    $code = Run-External $Cfg.SevenZipExe "x `"$($zip.FullName)`" `"-o$TempIsoDir`" -y -bsp1" $rowIdx "1/5 Extracting" "$qLabel Extracting $($zip.Name)" $false
-                    if ($code -eq -999) { Set-Row $rowIdx "Cancelled"; Clear-Dir $TempIsoDir; [void]$Sem.Release(); return }
+                    $code = Run-External $Cfg.SevenZipExe "x `"$($zip.FullName)`" `"-o$TempIsoDir`" -y -bsp1 -mmt=$szThreads" $rowPath "1/5 Extracting" "$qLabel Extracting $($zip.Name)" $false
+                    if ($code -eq -999) { Set-Row $rowPath "Cancelled"; Clear-Dir $TempIsoDir; [void]$Sem.Release(); return }
                     if ($code -ne 0) {
-                        Set-Row $rowIdx "Failed (7-Zip)"; Log "ERROR: 7-Zip failed ($code). Skipping."; Clear-Dir $TempIsoDir
-                        $PrepQueue.Add(@{ Failed = $true; RowIndex = $rowIdx }); continue
+                        Set-Row $rowPath "Failed (7-Zip)"; Log "ERROR: 7-Zip failed ($code). Skipping."; Clear-Dir $TempIsoDir
+                        $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
                     }
 
                     $isoFiles = @(Get-ChildItem -LiteralPath $TempIsoDir -Filter "*.iso" -Recurse)
                     if ($isoFiles.Count -eq 0) {
-                        Set-Row $rowIdx "Failed (No ISO)"; Log "ERROR: No .iso found. Skipping."; Clear-Dir $TempIsoDir
-                        $PrepQueue.Add(@{ Failed = $true; RowIndex = $rowIdx }); continue
+                        Set-Row $rowPath "Failed (No ISO)"; Log "ERROR: No .iso found. Skipping."; Clear-Dir $TempIsoDir
+                        $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
                     }
                 }
 
                 # 2. Convert (Play) or Extract XISO (Install)
-                $jobOutDir = Join-Path $TempOutDir "$($zip.BaseName)_$rowIdx"
+                $jobOutDir = Join-Path $TempOutDir "$($zip.BaseName)_$preppedIdx"
                 Clear-Dir $jobOutDir; New-Item -ItemType Directory -Force -Path $jobOutDir | Out-Null
-                Set-Row $rowIdx $(if ($isInstall) { "2/5 Extracting XISO..." } else { "2/5 Converting..." })
+                Set-Row $rowPath $(if ($isInstall) { "2/5 Extracting XISO..." } else { "2/5 Converting..." })
 
                 $step2Failed = $false
                 foreach ($iso in $isoFiles) {
+                    $godThreads = if ($Cfg.LowImpactPrep -and $Sync.Uploading) { 1 } else { [int]$Cfg.Threads }
                     $exe  = if ($isInstall) { $Cfg.ExtractXisoExe } else { $Cfg.Iso2GodExe }
-                    $args = if ($isInstall) { "-s -d `"$jobOutDir`" -x `"$($iso.FullName)`"" } else { "--trim -j $($Cfg.Threads) `"$($iso.FullName)`" `"$jobOutDir`"" }
+                    $args = if ($isInstall) { "-s -d `"$jobOutDir`" -x `"$($iso.FullName)`"" } else { "--trim -j $godThreads `"$($iso.FullName)`" `"$jobOutDir`"" }
                     $verb = if ($isInstall) { "Extracting Install Disc" } else { "Converting" }
                     $Sync.PrepText = "Prep: $qLabel $verb $($iso.Name)..."
-                    Log "[2/5] $verb $($iso.Name)..."
+                    Log $(if ($isInstall) { "[2/5] $verb $($iso.Name)..." } else { "[2/5] $verb $($iso.Name) ($godThreads thread(s))..." })
 
-                    $code = Run-External $exe $args $rowIdx $(if ($isInstall) { "2/5 XISO" } else { "2/5 Converting" }) "$qLabel $verb $($iso.Name)" $true
-                    if ($code -eq -999) { $step2Failed = $true; Set-Row $rowIdx "Cancelled"; break }
-                    if ($code -ne 0)    { $step2Failed = $true; Set-Row $rowIdx $(if ($isInstall) { "Failed (XISO)" } else { "Failed (ISO2GOD)" }); Log "ERROR: Tool failed ($code)."; break }
+                    $code = Run-External $exe $args $rowPath $(if ($isInstall) { "2/5 XISO" } else { "2/5 Converting" }) "$qLabel $verb $($iso.Name)" $true
+                    if ($code -eq -999) { $step2Failed = $true; Set-Row $rowPath "Cancelled"; break }
+                    if ($code -ne 0)    { $step2Failed = $true; Set-Row $rowPath $(if ($isInstall) { "Failed (XISO)" } else { "Failed (ISO2GOD)" }); Log "ERROR: Tool failed ($code)."; break }
                 }
 
                 # 3. Delete unzipped ISO(s)
                 if ($zip.Extension -ne ".iso") {
-                    Set-Row $rowIdx "3/5 Deleting ISO..."
+                    Set-Row $rowPath "3/5 Deleting ISO..."
                     Log "[3/5] Deleting unzipped ISO(s) (keeping original archive)..."
                     Clear-Dir $TempIsoDir
                 }
@@ -574,13 +656,13 @@ $workerScript = {
                 if ($step2Failed) {
                     Remove-Item -LiteralPath $jobOutDir -Recurse -Force -ErrorAction SilentlyContinue
                     if ($Sync.CancelRequested) { [void]$Sem.Release(); return }
-                    $PrepQueue.Add(@{ Failed = $true; RowIndex = $rowIdx }); continue
+                    $PrepQueue.Add(@{ Failed = $true; Path = $rowPath }); continue
                 }
 
-                Set-Row $rowIdx "Ready for FTP"
+                Set-Row $rowPath "Ready for FTP"
                 $Sync.PrepProgress = 100
                 $PrepQueue.Add(@{
-                    Failed = $false; RowIndex = $rowIdx; Mode = $mode
+                    Failed = $false; Path = $rowPath; Mode = $mode
                     ZipName = $zip.Name; ZipBaseName = $zip.BaseName
                     OutDir = $jobOutDir; QLabel = $qLabel
                 })
@@ -588,6 +670,8 @@ $workerScript = {
         } catch {
             Log "PREP ERROR: $_"
         } finally {
+            $Sync.PrepActive   = $false
+            $Sync.PrepSW.Stop()
             $Sync.PrepStyle    = "Blocks"
             $Sync.PrepProgress = 0
             $Sync.PrepText     = if ($Sync.CancelRequested) { "Prep: Cancelled." } else { "Prep: All games prepped." }
@@ -608,13 +692,12 @@ $workerScript = {
         New-Item -ItemType Directory -Force -Path $TempIsoDir, $TempOutDir | Out-Null
 
         $Creds = [Net.NetworkCredential]::new($Cfg.FtpUser, $Cfg.FtpPass)
-        $Total = $Jobs.Count
         Update-Overall 0 $Total
-        Log "Pipeline started (Lookahead: $($Cfg.Lookahead) game(s))."
+        Log "Pipeline started (Lookahead: $($Cfg.Lookahead) | Low-Impact Prep: $($Cfg.LowImpactPrep) | 7z Threads: $($Cfg.SevenZipThreads) | FTP Threads: $($Cfg.Threads))."
 
         $prepRS = [runspacefactory]::CreateRunspace(); $prepRS.Open()
         $prepPS = [powershell]::Create(); $prepPS.Runspace = $prepRS
-        [void]$prepPS.AddScript($prepScript).AddArgument($Cfg).AddArgument($Jobs).AddArgument($TempIsoDir).AddArgument($TempOutDir).AddArgument($prepQueue).AddArgument($sem).AddArgument($Sync)
+        [void]$prepPS.AddScript($prepScript).AddArgument($Cfg).AddArgument($Total).AddArgument($TempIsoDir).AddArgument($TempOutDir).AddArgument($prepQueue).AddArgument($sem).AddArgument($Sync)
         $prepHandle = $prepPS.BeginInvoke()
 
         $doneCount = 0
@@ -629,13 +712,15 @@ $workerScript = {
                     continue
                 }
                 if ($Sync.CancelRequested) {
-                    Set-Row $item.RowIndex "Cancelled"
+                    Set-Row $item.Path "Cancelled"
                     Remove-Item -LiteralPath $item.OutDir -Recurse -Force -ErrorAction SilentlyContinue
                     break
                 }
 
                 # 4. Upload via FTP
-                Set-Row $item.RowIndex "4/5 Uploading..."
+                $Sync.Uploading = $true
+                $Sync.FtpSW.Restart()
+                Set-Row $item.Path "4/5 Uploading..."
                 $Sync.ProgressStyle = "Blocks"; $Sync.Progress = 0
                 $Sync.StatusText = "FTP Upload: $($item.QLabel) Uploading $($item.ZipName) to $($Cfg.XboxIP)..."
                 Log "[4/5] Uploading $($item.ZipName) to ftp://$($Cfg.XboxIP)$RemoteBase ..."
@@ -666,24 +751,27 @@ $workerScript = {
 
                     # 5. Cleanup
                     if ($Cfg.DeleteLocalGod) {
-                        Set-Row $item.RowIndex "5/5 Cleaning up..."
+                        Set-Row $item.Path "5/5 Cleaning up..."
                         $Sync.StatusText = "FTP Upload: $($item.QLabel) Deleting local output files..."
                         Log "[5/5] Deleting local output files..."
                         Remove-Item -LiteralPath $item.OutDir -Recurse -Force
                     }
                     try { Add-Content -LiteralPath $CompletedFile -Value $item.ZipName -Encoding UTF8 } catch { }
-                    Set-Row $item.RowIndex "Done" $true; $Sync.Progress = 100
+                    Set-Row $item.Path "Done" $true; $Sync.Progress = 100
                     $doneCount++; Update-Overall $doneCount $Total
                     Log "SUCCESS: $($item.ZipName) complete ($($Total - $doneCount) left in queue)."
                 } catch {
-                    if ($Sync.CancelRequested) { Set-Row $item.RowIndex "Cancelled"; Log "Upload cancelled."; break }
-                    Set-Row $item.RowIndex "Failed (FTP)"; Log "FTP ERROR on $($item.ZipName): $_"
+                    if ($Sync.CancelRequested) { Set-Row $item.Path "Cancelled"; Log "Upload cancelled."; break }
+                    Set-Row $item.Path "Failed (FTP)"; Log "FTP ERROR on $($item.ZipName): $_"
                     New-Item -ItemType Directory -Force -Path $FailedGodDir | Out-Null
                     $dest = Join-Path $FailedGodDir $item.ZipBaseName
                     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
                     Move-Item -LiteralPath $item.OutDir -Destination $dest -Force
                     Log "Saved files to $dest for manual retry."
                     $doneCount++; Update-Overall $doneCount $Total
+                } finally {
+                    $Sync.Uploading = $false
+                    $Sync.FtpSW.Stop()
                 }
             } finally {
                 [void]$sem.Release()
@@ -706,6 +794,8 @@ $workerScript = {
             }
         }
         $prepQueue.Dispose(); $sem.Dispose()
+        $Sync.OverallSW.Stop(); $Sync.PrepSW.Stop(); $Sync.FtpSW.Stop()
+        $Sync.Uploading = $false; $Sync.PrepActive = $false
         $Sync.ProgressStyle = "Blocks"; $Sync.PrepStyle = "Blocks"; $Sync.Running = $false; $Sync.Paused = $false; $Sync.Finished = $true
     }
 }
@@ -715,16 +805,23 @@ $timer = [Windows.Forms.Timer]@{ Interval = 250 }
 $timer.Add_Tick({
     $msg = $null; while ($script:Sync.Logs.TryDequeue([ref]$msg)) { Append-Log $msg }
     $upd = $null; while ($script:Sync.QueueUpdates.TryDequeue([ref]$upd)) {
-        if ($upd.RowIndex -lt $lvQueue.Items.Count) {
-            $r = $lvQueue.Items[$upd.RowIndex]; $r.SubItems[3].Text = $upd.Status
-            if ($upd.Uncheck) { $r.Checked = $false }; $r.EnsureVisible()
+        foreach ($r in $lvQueue.Items) {
+            if ([string]$r.Tag -eq $upd.Path) {
+                $r.SubItems[3].Text = $upd.Status
+                if ($upd.Uncheck) {
+                    $script:UpdatingQueueUI = $true
+                    $r.Checked = $false
+                    $script:UpdatingQueueUI = $false
+                }
+                break
+            }
         }
     }
 
-    $lblOverall.Text          = $script:Sync.OverallText
+    $lblOverall.Text          = "$($script:Sync.OverallText) | Elapsed: $(Format-Elapsed $script:Sync.OverallSW)"
     $progressBarOverall.Value = [math]::Max(0, [math]::Min(100, [int]$script:Sync.OverallProgress))
 
-    $lblPrep.Text = $script:Sync.PrepText
+    $lblPrep.Text = "$($script:Sync.PrepText) | Elapsed: $(Format-Elapsed $script:Sync.PrepSW)"
     if ($script:Sync.PrepStyle -eq "Marquee") {
         if ($progressBarPrep.Style -ne "Marquee") { $progressBarPrep.Style = "Marquee"; $progressBarPrep.MarqueeAnimationSpeed = 30 }
     } else {
@@ -732,7 +829,7 @@ $timer.Add_Tick({
         $progressBarPrep.Value = [math]::Max(0, [math]::Min(100, [int]$script:Sync.PrepProgress))
     }
 
-    $lblStatus.Text = $script:Sync.StatusText
+    $lblStatus.Text = "$($script:Sync.StatusText) | Elapsed: $(Format-Elapsed $script:Sync.FtpSW)"
     if ($script:Sync.ProgressStyle -eq "Marquee") {
         if ($progressBar.Style -ne "Marquee") { $progressBar.Style = "Marquee"; $progressBar.MarqueeAnimationSpeed = 30 }
     } else {
@@ -742,6 +839,7 @@ $timer.Add_Tick({
 
     if ($script:Sync.Finished) {
         $timer.Stop(); $script:Sync.Finished = $false
+        $script:Sync.OverallSW.Stop(); $script:Sync.PrepSW.Stop(); $script:Sync.FtpSW.Stop()
         $script:Sync.ProgressStyle = "Blocks"; $progressBar.Style = "Blocks"
         $script:Sync.PrepStyle     = "Blocks"; $progressBarPrep.Style = "Blocks"
         if ($script:WorkerPS) { try { $script:WorkerPS.EndInvoke($script:WorkerHandle) } catch { }; $script:WorkerPS.Dispose(); $script:WorkerPS = $null }
@@ -781,13 +879,19 @@ $btnStart.Add_Click({
         }
     }
 
-    foreach ($j in $jobs) { $lvQueue.Items[$j.RowIndex].SubItems[3].Text = "Queued" }
+    $script:Sync.PendingJobs.Clear()
+    foreach ($j in $jobs) {
+        $lvQueue.Items[$j.RowIndex].SubItems[3].Text = "Queued"
+        [void]$script:Sync.PendingJobs.Add(@{ Path = $j.Path; Mode = $j.Mode })
+    }
     $txtLog.Clear()
     $progressBarOverall.Value = 0
     $progressBarPrep.Style    = "Blocks"; $progressBarPrep.Value = 0
     $progressBar.Style        = "Blocks"; $progressBar.Value     = 0
 
     $script:Sync.Running = $true; $script:Sync.Paused = $false; $script:Sync.CancelRequested = $false; $script:Sync.Finished = $false
+    $script:Sync.Uploading = $false; $script:Sync.PrepActive = $false
+    $script:Sync.OverallSW.Restart(); $script:Sync.PrepSW.Reset(); $script:Sync.FtpSW.Reset()
     $script:Sync.OverallProgress = 0; $script:Sync.OverallText = "Overall Batch: 0 / $($jobs.Count) games (0%)"
     $script:Sync.PrepProgress    = 0; $script:Sync.PrepStyle   = "Blocks"; $script:Sync.PrepText   = "Prep: Starting..."
     $script:Sync.Progress        = 0; $script:Sync.ProgressStyle = "Blocks"; $script:Sync.StatusText = "FTP Upload: Waiting for first game..."
@@ -795,7 +899,7 @@ $btnStart.Add_Click({
 
     $script:WorkerRunspace = [runspacefactory]::CreateRunspace(); $script:WorkerRunspace.Open()
     $script:WorkerPS = [powershell]::Create(); $script:WorkerPS.Runspace = $script:WorkerRunspace
-    [void]$script:WorkerPS.AddScript($workerScript).AddArgument($cfg).AddArgument($jobs).AddArgument($CompletedFile).AddArgument($script:Sync)
+    [void]$script:WorkerPS.AddScript($workerScript).AddArgument($cfg).AddArgument($jobs.Count).AddArgument($CompletedFile).AddArgument($script:Sync)
     $script:WorkerHandle = $script:WorkerPS.BeginInvoke()
     $timer.Start()
 })
